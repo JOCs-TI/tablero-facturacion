@@ -48,6 +48,46 @@ ANIO_ACTUAL = 2026
 # "CORRESPONSALÍAS" a secas) -- por eso se guarda explícito por periodo en
 # vez de asumir que siempre es el mes en español.
 PERIODOS = {
+    "octubre": {
+        "mes_num": 10, "mes_txt": "Octubre",
+        # Único archivo compartido para Octubre -- no viene pre-filtrado a
+        # un solo mes (ver FUENTES_SIN_PREFILTRAR_A_MES, que lo filtra en
+        # el momento de leerlo en vez de necesitar un archivo nuevo).
+        "emitidas_recibidas": "1D8qOPlnLiR9ZK7ui75uAVSuecisyKu3SuzB_hpGAxAM",
+        # No hay archivo de Noviembre todavía -- 'sin_fuente_siguiente' deja
+        # a IMILE AIFA/TMM en $0 este periodo en vez de tomarlas tal cual
+        # (eso duplicaría exactamente lo que ya le pertenece a Septiembre
+        # por el desfase normal: mismas facturas, mismo archivo de Octubre).
+        # Confirmado con el usuario, 2026-12-04. El valor de abajo no se usa
+        # mientras esta bandera esté activa (ver _cargar_emitidas_periodo /
+        # _cargar_recibidas_periodo) -- corregir ambos cuando llegue
+        # Noviembre.
+        "emitidas_recibidas_siguiente": "1D8qOPlnLiR9ZK7ui75uAVSuecisyKu3SuzB_hpGAxAM",
+        "sin_fuente_siguiente": True,
+        # Sin fuente de Costos de Referencia todavía -- el usuario confirmó
+        # que por ahora solo tiene Emitidas y Recibidas (2026-12-04). Queda
+        # en $0 hasta que la comparta (ver load_costos_referencia).
+        # Tampoco hay Corresponsalías propia de Octubre -- se reusa el
+        # archivo (roto, sin columna Aduana) que ya se usa para Septiembre,
+        # mismo resultado de $0 confirmado y aceptado por el usuario.
+        "corresponsalias": "1gqctPhTRAHfGUplk_TznUjzKJdsFNz1tz2dl-l-tWvo",
+        "corresponsalias_hoja": "CFDI_D23324A0-426F-4397-9D65-93",
+    },
+    "septiembre": {
+        "mes_num": 9, "mes_txt": "Septiembre",
+        "emitidas_recibidas": "1EmLMmxI_-u2DXsaXD2jZKjNKviTR6ovpIbk6SRG1R88",
+        # Octubre (ver arriba) -- FUENTES_SIN_PREFILTRAR_A_MES lo filtra a
+        # solo Octubre antes de usarlo, así que no contamina Septiembre con
+        # los meses sueltos que trae mezclados ese archivo.
+        "emitidas_recibidas_siguiente": "1D8qOPlnLiR9ZK7ui75uAVSuecisyKu3SuzB_hpGAxAM",
+        "costos_de_referencia": "1zWWDU_6hl_DNYzhYkMH8Qxl-IJgbaQDc0I6r1oYkzno",
+        # Corresponsalías de Septiembre llegó sin columna Aduana (archivo
+        # de exportación de CFDI en bruto, re-compartido igual dos veces) --
+        # confirmado con el usuario (2026-12-04) que no hay que esperar a
+        # que se corrija; queda en $0 para Veracruz/Manzanillo/Lázaro.
+        "corresponsalias": "1gqctPhTRAHfGUplk_TznUjzKJdsFNz1tz2dl-l-tWvo",
+        "corresponsalias_hoja": "CFDI_D23324A0-426F-4397-9D65-93",
+    },
     "agosto": {
         "mes_num": 8, "mes_txt": "Agosto",
         "emitidas_recibidas": "11of64actB1Lubuz88Ai55UJzgnPz_N5QVlKyfpPUuRk",
@@ -253,10 +293,10 @@ ADUANAS_DESFASE_EMITIDAS = {"IMILE AIFA", "TMM"}
 # Excepciones puntuales al desfase de arriba, por periodo -- el desfase de
 # IMILE AIFA NO es uniforme mes a mes (ver 'imile_monto2_desde' /
 # 'imile_monto1_desde' en PERIODOS, para los meses donde viene desfasada 2
-# meses en vez de 1). Vacío por ahora -- no asumir que algún mes necesita
-# quedarse con su propio archivo sin que el usuario lo confirme
-# explícitamente (2026-11-18: se probó con Mayo por un malentendido y el
-# usuario corrigió que esa regla en realidad era para Marzo).
+# meses en vez de 1). No asumir que algún mes necesita quedarse con su
+# propio archivo sin que el usuario lo confirme explícitamente (2026-11-18:
+# se probó con Mayo por un malentendido y el usuario corrigió que esa regla
+# en realidad era para Marzo).
 ADUANAS_SIN_DESFASE_POR_PERIODO = {}
 
 import unicodedata
@@ -278,7 +318,40 @@ def _normaliza_nombre(s):
     s = s.strip().upper()
     return "".join(c for c in unicodedata.normalize("NFKD", s) if not unicodedata.combining(c))
 
-def _leer_hoja_factura(path, hoja, tipo_factura):
+# IDs de archivos de Emitidas/Recibidas que llegan SIN pre-filtrar a un solo
+# mes (mezclan facturas reales de varios meses) -- a diferencia de cualquier
+# otro mes en PERIODOS (que llegan ya filtrados por quien los prepara), el
+# único archivo de Octubre 2026 que se compartió trae casi todo el año
+# mezclado. En vez de pedir un archivo nuevo, se filtra aquí mismo:
+# "rellenando hacia abajo" la Fecha de cada factura sobre sus líneas de
+# concepto (cada fila es un concepto, pero solo la primera fila de cada
+# factura trae Fecha -- igual patrón que cualquier otro mes, solo que aquí
+# sí hace falta usarlo) y descartando lo que no caiga en el mes esperado.
+# Confirmado con el usuario, 2026-12-04.
+FUENTES_SIN_PREFILTRAR_A_MES = {
+    "1D8qOPlnLiR9ZK7ui75uAVSuecisyKu3SuzB_hpGAxAM": (2026, 10),  # Octubre
+}
+
+def _parsea_fecha_factura(f):
+    if isinstance(f, str):
+        try:
+            mm, _dd, yy = f.split(" ")[0].split("/")
+            yy = int(yy)
+            return (2000 + yy if yy < 100 else yy, int(mm))
+        except Exception:
+            return None
+    if hasattr(f, "year") and hasattr(f, "month"):
+        return (f.year, f.month)
+    return None
+
+def _filtra_a_mes_si_corresponde(df, file_id):
+    anio_mes = FUENTES_SIN_PREFILTRAR_A_MES.get(file_id)
+    if not anio_mes:
+        return df
+    mes_por_fila = coalesce_col(df, "fecha").map(_parsea_fecha_factura).ffill()
+    return df[mes_por_fila == anio_mes]
+
+def _leer_hoja_factura(path, hoja, tipo_factura, file_id=None):
     """Misma lógica de siempre para leer 'emitidas'/'recibidas': columna de
     monto oficial ya convertida a MXN ('monto 1' en recibidas, 'monto' en
     emitidas -- NUNCA se usa 'Importe' como respaldo, el usuario deja líneas
@@ -292,6 +365,7 @@ def _leer_hoja_factura(path, hoja, tipo_factura):
     que jala SOLO KYA TI/Yatec desde el archivo del mes siguiente."""
     df = pd.read_excel(path, sheet_name=hoja, header=0)
     df.columns = [str(c).strip().lower() for c in df.columns]
+    df = _filtra_a_mes_si_corresponde(df, file_id)
     out = pd.DataFrame(index=df.index)
     out["contraparte"] = coalesce_col(
         df, "receptornombre" if tipo_factura == "EMITIDA" else "emisornombre").map(norm_txt)
@@ -337,13 +411,14 @@ def _leer_hoja_factura(path, hoja, tipo_factura):
 
 KYA_YATEC = {"KYA TI", "YATEC"}
 
-def _leer_kya_yatec_monto2_mes_anterior(path, hoja):
+def _leer_kya_yatec_monto2_mes_anterior(path, hoja, file_id=None):
     """SOLO para KYA TI y Yatec: su 'MONTO 2' en el archivo de un mes (p.ej.
     Septiembre) le pertenece al mes ANTERIOR de ese archivo (Agosto) --
     confirmado con el usuario, 2026-10-28. Se usa para completar Agosto con
     lo que aparezca en Septiembre."""
     df = pd.read_excel(path, sheet_name=hoja, header=0)
     df.columns = [str(c).strip().lower() for c in df.columns]
+    df = _filtra_a_mes_si_corresponde(df, file_id)
     contraparte = coalesce_col(df, "emisornombre").map(norm_txt)
     df = df[contraparte.map(lambda s: isinstance(s, str) and s.upper() in KYA_YATEC)]
     out = pd.DataFrame(index=df.index)
@@ -469,7 +544,7 @@ def _cargar_emitidas_periodo(periodo):
     path_mes = BytesIO(_descargar_sheet_drive(cfg["emitidas_recibidas"]))
     path_sig = BytesIO(_descargar_sheet_drive(cfg["emitidas_recibidas_siguiente"]))
     hoja, tipo = "EMITIDAS", "EMITIDA"
-    d_mes = _leer_hoja_factura(path_mes, hoja, tipo)
+    d_mes = _leer_hoja_factura(path_mes, hoja, tipo, cfg["emitidas_recibidas"])
     # Imile AIFA y TMM en EMITIDAS siguen viniendo un mes atrasadas -- se
     # excluyen del mes actual y se toman del mes siguiente (TMM confirmado
     # con el usuario, 2026-11-05: "las emitidas que estan en agosto le
@@ -482,22 +557,31 @@ def _cargar_emitidas_periodo(periodo):
     # imile_monto1_desde).
     desfase_este_periodo = ADUANAS_DESFASE_EMITIDAS - ADUANAS_SIN_DESFASE_POR_PERIODO.get(periodo, set())
     d_mes = d_mes[~d_mes["aduana"].isin(desfase_este_periodo)]
-    d_sig = _leer_hoja_factura(path_sig, hoja, tipo)
-    # Si este periodo tiene su propia fuente de IMILE desfasada 2 meses
-    # (Monto 2 o Monto 1, ver PERIODOS), IMILE ya NO se toma del desfase
-    # normal de 1 mes -- se reemplaza por esa fuente más abajo, para no
-    # duplicarlo.
-    tiene_fuente_imile_2meses = bool(cfg.get("imile_monto2_desde") or cfg.get("imile_monto1_desde"))
-    desfase_normal = desfase_este_periodo - (
-        {"IMILE AIFA"} if tiene_fuente_imile_2meses else set())
-    d_sig = d_sig[d_sig["aduana"].isin(desfase_normal)]
+    # Si no hay un archivo real del mes siguiente (ver 'sin_fuente_siguiente'
+    # en PERIODOS -- caso de Octubre 2026, que no tiene Noviembre todavía),
+    # no se lee nada de ahí: se deja a estas aduanas en $0 este periodo en
+    # vez de inventar una fuente, para no duplicarlas con el periodo que sí
+    # las reclama por el desfase normal. Confirmado con el usuario,
+    # 2026-12-04 (ver FUENTES_SIN_PREFILTRAR_A_MES).
+    if cfg.get("sin_fuente_siguiente"):
+        d_sig = d_mes.iloc[0:0]
+    else:
+        d_sig = _leer_hoja_factura(path_sig, hoja, tipo, cfg["emitidas_recibidas_siguiente"])
+        # Si este periodo tiene su propia fuente de IMILE desfasada 2 meses
+        # (Monto 2 o Monto 1, ver PERIODOS), IMILE ya NO se toma del desfase
+        # normal de 1 mes -- se reemplaza por esa fuente más abajo, para no
+        # duplicarlo.
+        tiene_fuente_imile_2meses = bool(cfg.get("imile_monto2_desde") or cfg.get("imile_monto1_desde"))
+        desfase_normal = desfase_este_periodo - (
+            {"IMILE AIFA"} if tiene_fuente_imile_2meses else set())
+        d_sig = d_sig[d_sig["aduana"].isin(desfase_normal)]
     partes = [d_mes, d_sig]
     if cfg.get("imile_monto2_desde"):
         path_imile2 = BytesIO(_descargar_sheet_drive(cfg["imile_monto2_desde"]))
         partes.append(_leer_imile_emitidas_monto2(path_imile2, hoja))
     if cfg.get("imile_monto1_desde"):
         path_imile1 = BytesIO(_descargar_sheet_drive(cfg["imile_monto1_desde"]))
-        d_imile1 = _leer_hoja_factura(path_imile1, hoja, tipo)
+        d_imile1 = _leer_hoja_factura(path_imile1, hoja, tipo, cfg["imile_monto1_desde"])
         partes.append(d_imile1[d_imile1["aduana"] == "IMILE AIFA"])
     d = pd.concat(partes, ignore_index=True)
     d = d[~d["cancelada"]]
@@ -514,13 +598,16 @@ def _cargar_recibidas_periodo(periodo):
     hoja, tipo = "RECIBIDAS", "RECIBIDA"
     path_mes = BytesIO(_descargar_sheet_drive(cfg["emitidas_recibidas"]))
     path_sig = BytesIO(_descargar_sheet_drive(cfg["emitidas_recibidas_siguiente"]))
-    d_mes = _leer_hoja_factura(path_mes, hoja, tipo)
+    d_mes = _leer_hoja_factura(path_mes, hoja, tipo, cfg["emitidas_recibidas"])
     # Las RECIBIDAS de Imile AIFA/Imile Laredo SI vienen correctas en el
     # archivo del mes actual -- a diferencia de Emitidas, aqui NO se
     # sustituyen desde el mes siguiente (confirmado con el usuario). KYA TI
     # y Yatec si se completan con lo que caiga en el 'MONTO 2' del archivo
     # del mes siguiente, que les pertenece a este periodo.
-    d_kya_sig = _leer_kya_yatec_monto2_mes_anterior(path_sig, hoja)
+    if cfg.get("sin_fuente_siguiente"):
+        d_kya_sig = d_mes.iloc[0:0]
+    else:
+        d_kya_sig = _leer_kya_yatec_monto2_mes_anterior(path_sig, hoja, cfg["emitidas_recibidas_siguiente"])
     path_corr = BytesIO(_descargar_sheet_drive(cfg["corresponsalias"]))
     d_corr = _leer_corresponsalias(path_corr, cfg["corresponsalias_hoja"])
     path_efect = BytesIO(_descargar_sheet_drive(DRIVE_SHEET_IDS["efectivale"]))
@@ -816,8 +903,14 @@ def load_costos_referencia(periodo):
     BASE'). La hoja trae una fila de TOTAL GENERAL embebida al final
     ('Clave Cliente' = 'TOTAL GENERAL') que hay que excluir, si no duplica
     la suma (mismo patrón que [[utilidad-cliente-suma-total-duplica]]).
-    Archivo propio por periodo (ver PERIODOS)."""
-    path = BytesIO(_descargar_sheet_drive(PERIODOS[periodo]["costos_de_referencia"]))
+    Archivo propio por periodo (ver PERIODOS). Octubre 2026 todavía no tiene
+    fuente propia (no se ha compartido) -- en ese caso no hay "costos_de_
+    referencia" en su entrada de PERIODOS y se regresa vacío ($0) en vez de
+    tronar, hasta que llegue el archivo real."""
+    file_id = PERIODOS[periodo].get("costos_de_referencia")
+    if not file_id:
+        return pd.DataFrame(columns=["aduana", "monto"])
+    path = BytesIO(_descargar_sheet_drive(file_id))
     df = pd.read_excel(path, sheet_name="Reporte de Facturas", header=0)
     df.columns = [str(c).strip() for c in df.columns]
     es_total = coalesce_col(df, "Clave Cliente").astype(str).str.upper().str.contains("TOTAL", na=False)
